@@ -1,0 +1,33 @@
+name: Build AUTOCAT
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build AUTOCAT.dll (using open C# stubs)
+        run: dotnet build BongoCatMod/BongoCatMod.csproj -c Release -p:UseGameStubs=true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AUTOCAT
+          path: |
+            BongoCatMod/bin/Release/net472/AUTOCAT.dll
+            doorstop_config.ini
+          if-no-files-found: error
+

@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+.vs/
+*.user
+png/
+*.lnk
+STEAM_GUIDE.md
+decompile.bat
+build_mod.bat
+
