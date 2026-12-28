@@ -83,7 +83,7 @@ namespace BongoCatMod
     public sealed class AutocatRunner : MonoBehaviour
     {
         public const string PluginName = "AUTOCAT";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.0.1";
 
         private ModMenuUI _menu;
 

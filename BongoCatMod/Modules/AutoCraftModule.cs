@@ -26,7 +26,8 @@ namespace BongoCatMod.Modules
         private static bool _wasVisible;
         private static float _bgCheckTimer = 6.0f;
 
-        private static readonly List<SteamItemRuntime> BgBuffer = new List<SteamItemRuntime>(16);
+        private static readonly List<SteamItemRuntime> BgItems = new List<SteamItemRuntime>(10);
+        private static readonly List<long> BgCounts = new List<long>(10);
         private static readonly ExchangeGroup[] CraftGroups = { ExchangeGroup.Cosmetics, ExchangeGroup.Emotes };
         private static readonly object[] SingleItemArg = new object[1];
 
@@ -110,17 +111,24 @@ namespace BongoCatMod.Modules
         {
             if (_transactionField == null || _exchangeSlotsField == null) return false;
             if (ModConfig.AutoCraftQualityMask.Value == 0) return false;
+            if (ex.HasItemsSlotted) return false;
 
             CatInventory inv = CatInventory.Instance;
             if (inv == null || !inv.IsInitialized || inv.FetchingItems || inv.Items == null) return false;
             if ((bool)_isExchangingField.GetValue(ex)) return false;
 
-            return FindCraftBatch(ex, BgBuffer);
+            return FindBackgroundCraftBatch(ex, BgItems, BgCounts);
         }
 
-        private static bool FindCraftBatch(ItemExchange ex, List<SteamItemRuntime> outBatch)
+        /// <summary>
+        /// Builds a list of UNIQUE items and their corresponding input counts summing to requiredCount
+        /// (usually 10), because ExchangeTransaction.Run reads item.CurrentlyInExchangeSlot per unique item.
+        /// Always keeps at least 1 copy of each item.
+        /// </summary>
+        private static bool FindBackgroundCraftBatch(ItemExchange ex, List<SteamItemRuntime> outItems, List<long> outCounts)
         {
-            outBatch.Clear();
+            outItems.Clear();
+            outCounts.Clear();
 
             List<ExchangeSlot> slots = _exchangeSlotsField.GetValue(ex) as List<ExchangeSlot>;
             int requiredCount = (slots != null && slots.Count > 0) ? slots.Count : 10;
@@ -128,7 +136,6 @@ namespace BongoCatMod.Modules
             CatInventory inv = CatInventory.Instance;
             if (inv == null || inv.Items == null) return false;
 
-            // Check Cosmetics and Emotes across all selected qualities (lowest first)
             for (int g = 0; g < CraftGroups.Length; g++)
             {
                 ExchangeGroup group = CraftGroups[g];
@@ -136,7 +143,9 @@ namespace BongoCatMod.Modules
                 {
                     if (!ModConfig.IsQualitySelected(q)) continue;
 
-                    outBatch.Clear();
+                    outItems.Clear();
+                    outCounts.Clear();
+                    long total = 0L;
                     QualityCategory targetQ = (QualityCategory)q;
 
                     for (int i = 0; i < inv.Items.Count; i++)
@@ -159,12 +168,15 @@ namespace BongoCatMod.Modules
                         }
 
                         long available = qty - 1L; // Always keep at least 1 copy of each item
-                        for (long c = 0L; c < available && outBatch.Count < requiredCount; c++)
+                        long take = Math.Min(available, requiredCount - total);
+                        if (take > 0L)
                         {
-                            outBatch.Add(item);
+                            outItems.Add(item);
+                            outCounts.Add(take);
+                            total += take;
                         }
 
-                        if (outBatch.Count >= requiredCount)
+                        if (total >= requiredCount)
                         {
                             SingleItemArg[0] = null;
                             return true;
@@ -174,8 +186,37 @@ namespace BongoCatMod.Modules
             }
 
             SingleItemArg[0] = null;
-            outBatch.Clear();
+            outItems.Clear();
+            outCounts.Clear();
             return false;
+        }
+
+        private static long SumItemQuantities(List<SteamItemRuntime> items)
+        {
+            long sum = 0L;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i] != null)
+                {
+                    sum += items[i].RuntimeData.GetTotalQuantity();
+                }
+            }
+            return sum;
+        }
+
+        private static long SumGroupQualityQuantity(CatInventory inv, ExchangeGroup group, QualityCategory quality)
+        {
+            if (inv == null || inv.Items == null) return 0L;
+            long sum = 0L;
+            for (int i = 0; i < inv.Items.Count; i++)
+            {
+                SteamItemRuntime item = inv.Items[i];
+                if (item != null && item.ExchangeGroup == group && item.QualityCategory == quality)
+                {
+                    sum += item.RuntimeData.GetTotalQuantity();
+                }
+            }
+            return sum;
         }
 
         private static float NextDelay()
@@ -194,8 +235,9 @@ namespace BongoCatMod.Modules
 
                 while (self != null && self.IsVisible && ModConfig.AutoCraftEnabled.Value)
                 {
+                    ExchangeGroup group = self.CurrentTabGroup;
                     QualityCategory chosen;
-                    if (!TryFindSelectedFillableQuality(self, self.CurrentTabGroup, out chosen))
+                    if (!TryFindSelectedFillableQuality(self, group, out chosen))
                     {
                         break;
                     }
@@ -210,6 +252,9 @@ namespace BongoCatMod.Modules
                         break;
                     }
 
+                    CatInventory invBefore = CatInventory.Instance;
+                    long totalBefore = SumGroupQualityQuantity(invBefore, group, chosen);
+
                     self.SlotDuplicatesOfQuality((int)chosen);
                     self.UpdateInteractable();
 
@@ -220,11 +265,21 @@ namespace BongoCatMod.Modules
                     }
 
                     self.TryExchange();
-                    SessionStats.Crafts++;
 
                     while (self != null && (bool)_isExchangingField.GetValue(self))
                     {
                         yield return null;
+                    }
+
+                    long totalAfter = SumGroupQualityQuantity(CatInventory.Instance, group, chosen);
+                    if (totalAfter < totalBefore)
+                    {
+                        SessionStats.Crafts++;
+                    }
+                    else
+                    {
+                        ModLogger.Info("[AutoCraft] Open-tab exchange did not consume items (Steam error or timeout). Stopping loop.");
+                        break;
                     }
 
                     yield return new WaitForSeconds(NextDelay());
@@ -239,6 +294,9 @@ namespace BongoCatMod.Modules
         private static IEnumerator BackgroundCraftRoutine(ItemExchange self)
         {
             _running = true;
+            List<SteamItemRuntime> batchItems = new List<SteamItemRuntime>(10);
+            List<long> batchCounts = new List<long>(10);
+
             try
             {
                 ExchangeTransaction tx = _transactionField.GetValue(self) as ExchangeTransaction;
@@ -247,7 +305,7 @@ namespace BongoCatMod.Modules
                     yield break;
                 }
 
-                while (self != null && !self.IsVisible &&
+                while (self != null && !self.IsVisible && !self.HasItemsSlotted &&
                        ModConfig.AutoCraftEnabled.Value &&
                        ModConfig.AutoCraftBackground.Value)
                 {
@@ -263,31 +321,65 @@ namespace BongoCatMod.Modules
                         continue;
                     }
 
-                    List<SteamItemRuntime> batch = new List<SteamItemRuntime>(10);
-                    if (!FindCraftBatch(self, batch))
+                    if (!FindBackgroundCraftBatch(self, batchItems, batchCounts))
                     {
                         break;
                     }
 
+                    // Set CurrentlyInExchangeSlot for each unique item so ExchangeTransaction.Run can read it.
+                    long totalBefore = SumItemQuantities(batchItems);
+                    for (int i = 0; i < batchItems.Count; i++)
+                    {
+                        batchItems[i].CurrentlyInExchangeSlot = batchCounts[i];
+                    }
+
                     _isExchangingField.SetValue(self, true);
-                    yield return tx.Run(batch, 1);
-                    if (self != null)
+                    try
                     {
-                        _isExchangingField.SetValue(self, false);
+                        yield return tx.Run(batchItems, 1);
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < batchItems.Count; i++)
+                        {
+                            if (batchItems[i] != null)
+                            {
+                                batchItems[i].CurrentlyInExchangeSlot = 0L;
+                            }
+                        }
+                        if (self != null)
+                        {
+                            _isExchangingField.SetValue(self, false);
+                        }
                     }
 
-                    SessionStats.Crafts++;
-                    if (inv != null)
+                    long totalAfter = SumItemQuantities(batchItems);
+                    if (totalAfter < totalBefore)
                     {
-                        inv.UpdateVisuals();
+                        SessionStats.Crafts++;
+                        if (inv != null)
+                        {
+                            inv.UpdateVisuals();
+                        }
+                        yield return new WaitForSeconds(0.6f);
                     }
-
-                    // Background craft uses a fixed lightweight delay (ignores the delay slider).
-                    yield return new WaitForSeconds(0.3f);
+                    else
+                    {
+                        ModLogger.Info("[AutoCraft] Background exchange did not consume items (Steam error or timeout). Backing off 30s.");
+                        _bgCheckTimer = 30.0f;
+                        break;
+                    }
                 }
             }
             finally
             {
+                for (int i = 0; i < batchItems.Count; i++)
+                {
+                    if (batchItems[i] != null)
+                    {
+                        batchItems[i].CurrentlyInExchangeSlot = 0L;
+                    }
+                }
                 if (self != null)
                 {
                     _isExchangingField.SetValue(self, false);

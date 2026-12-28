@@ -114,6 +114,7 @@ namespace BongoCat
         public ExchangeGroup ExchangeGroup;
         public QualityCategory QualityCategory;
         public ItemData RuntimeData;
+        public long CurrentlyInExchangeSlot;
     }
 
     public class CatInventory : MonoBehaviour
@@ -129,6 +130,7 @@ namespace BongoCat
     {
         public static ItemExchange Instance;
         public bool IsVisible { get; set; }
+        public bool HasItemsSlotted => false;
         public ExchangeGroup CurrentTabGroup => ExchangeGroup.None;
         public void SlotDuplicatesOfQuality(int quality) { }
         public void UpdateInteractable() { }
