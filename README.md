@@ -15,6 +15,8 @@
 - 📦 **Auto-craft**: quality filter and background crafting without opening the menu.
 - ⚙️ **Built-in menu (`Insert`)**: opens only while the game window is focused (the hotkey can be rebound in `AUTOCAT.cfg`).
 
+<p align="center"><img src="png/EN.png" width="380" alt="AUTOCAT Menu (EN)" /></p>
+
 > [!TIP]
 > The mod beats manual **`Assembly-CSharp.dll`** editing: original game files stay untouched, so Steam updates never wipe it. Each module is also isolated. If a new patch breaks one feature, the game will not crash and the rest keep working.
 
